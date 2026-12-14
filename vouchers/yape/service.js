@@ -14,11 +14,16 @@ const CDN_LOGO = `${CDN_BASE}/logos/yape.png`;
 const CDN_CHAT = `${CDN_BASE}/chat.png`;
 
 const personajesRanges = [
-  { max: 19.99, file: "10.jpg" },
-  { max: 49.99, file: "20.jpg" },
-  { max: 99.99, file: "50.jpg" },
-  { max: 199.99, file: "100.jpg" },
-  { max: Infinity, file: "200.jpg" },
+  { max: 9.99, file: "1.jpg" }, // Bolognesi
+  { max: 19.99, file: "10.jpg" }, // Quiñones
+  { max: 34.99, file: "20.jpg" }, // Grau
+  { max: 49.99, file: "35.jpg" }, // Cáceres
+  { max: 74.99, file: "50.jpg" }, // Valdelomar
+  { max: 99.99, file: "75.jpg" }, // Bellido
+  { max: 149.99, file: "100.jpg" }, // Paulet
+  { max: 199.99, file: "150.jpg" }, // Olaya
+  { max: 349.99, file: "200.jpg" }, // Santa Rosa
+  { max: Infinity, file: "350.jpg" }, // Alfonso Ugarte
 ];
 
 const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
