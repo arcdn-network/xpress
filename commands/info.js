@@ -4,7 +4,7 @@ const { formatDate } = require("../utils/functions");
 const { sendMessage } = require("../utils/sender");
 const { getFiles, saveFileTelegram } = require("../utils/files");
 const { getUnlimitedStatus } = require("../utils/unlimited");
-const { mySupplierId, PROVIDER_BY_TELEGRAM_ID } = require("../utils/data");
+const { mySupplierId } = require("../utils/data");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -54,13 +54,7 @@ function buildBannedClientMessage(client) {
 `.trim();
 }
 
-function resolveSupplierId(unlimitedStatus, telegramId) {
-  const specialConfig = PROVIDER_BY_TELEGRAM_ID[telegramId];
-
-  if (specialConfig?.supplierId) {
-    return specialConfig.supplierId;
-  }
-
+function resolveSupplierId(unlimitedStatus) {
   if (unlimitedStatus?.isUnlimited && unlimitedStatus.supplierId) {
     return unlimitedStatus.supplierId;
   }
@@ -120,7 +114,7 @@ function registerInfoCommand(bot) {
       }
 
       const unlimitedStatus = getUnlimitedStatus(user);
-      const supplierId = resolveSupplierId(unlimitedStatus, telegramId);
+      const supplierId = resolveSupplierId(unlimitedStatus);
 
       const client = await getYapeClient(email, supplierId);
       const response = buildClientInfoMessage(client, email);

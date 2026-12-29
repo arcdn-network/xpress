@@ -1,9 +1,9 @@
 const { ExpiringMap } = require("../utils/expiring-map");
-const { getUser, updateUser, searchReseller, createCreditLog } = require('../utils/api');
+const { getUser, updateUser, searchReseller, createCreditLog, getActivationSuppliers, getActivationAdmins } = require('../utils/api');
 const { TARIFARIO } = require('../utils/constants');
 const { formatDateTime } = require('../utils/functions');
 const { getUnlimitedStatus } = require('../utils/unlimited');
-const { isAdmin } = require('../middleware/isAdmin');
+const { isAdmin, isOwner } = require('../middleware/isAdmin');
 const { mySupplierId } = require('../utils/data');
 
 const creditosProcessingUsers = new Set();
@@ -186,7 +186,7 @@ Selecciona el período a agregar:
 `.trim();
 }
 
-function buildAwaitingResellerMessage(targetUser, days) {
+function buildUnlimitedSelectionMessage(targetUser, days, prompt) {
   const displayName = getUserDisplayName(targetUser);
   return `
 ♾️ <b>Activar Ilimitado</b>
@@ -194,11 +194,33 @@ function buildAwaitingResellerMessage(targetUser, days) {
 [🙎‍♂️] <b>Usuario:</b> ${displayName}
 [📅] <b>Período:</b> ${days === 0 ? '∞ Infinito' : `${days} días`}
 
-Escribe el <b>ID</b> del <b>RESELLER</b> a asignar:
+${prompt}
 `.trim();
 }
 
-function buildUnlimitedConfirmMessage(targetUser, reseller, days, isExtension) {
+const ASSIGNMENT_PAGE_SIZE = 5;
+
+function buildAssignmentKeyboard({ targetId, step, options }, page = 0) {
+  const size = ASSIGNMENT_PAGE_SIZE;
+  const selectingSupplier = step === 'awaiting_supplier';
+  const action = selectingSupplier ? 'unlimited_supplier' : 'unlimited_admin';
+  const rows = options.slice(page * size, (page + 1) * size).map(option => [{
+    text: option.status === false ? `${option.username} (desactivado)` : option.username,
+    callback_data: `creditos:${action}:${targetId}:${option._id}`,
+  }]);
+  const pageCount = Math.ceil(options.length / size);
+  if (pageCount > 1) {
+    rows.push([
+      { text: '⬅️ Anterior', callback_data: `creditos:assignment_page:${targetId}:${(page + pageCount - 1) % pageCount}` },
+      { text: 'Siguiente ➡️', callback_data: `creditos:assignment_page:${targetId}:${(page + 1) % pageCount}` },
+    ]);
+  }
+  if (!selectingSupplier) rows.push([{ text: 'Cambiar proveedor', callback_data: `creditos:assignment_back:${targetId}` }]);
+  rows.push([{ text: 'Cancelar', callback_data: `creditos:cancel:${targetId}` }]);
+  return { inline_keyboard: rows };
+}
+
+function buildUnlimitedConfirmMessage(targetUser, reseller, days, isExtension, supplierName) {
   const userDisplay = getUserDisplayName(targetUser);
   const unlimitedStatus = getUnlimitedStatus(targetUser);
   const isInfinite = days === 0;
@@ -214,6 +236,9 @@ function buildUnlimitedConfirmMessage(targetUser, reseller, days, isExtension) {
     }
   }
 
+  const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const supplierLine = supplierName ? `[🏢] <b>Proveedor:</b> ${escape(supplierName)}
+` : '';
   const accion = isExtension ? 'EXTENDER' : 'ACTIVAR';
   const vencimientoLine = isInfinite ? 'Sin vencimiento' : formatDateTime(expiresAt);
 
@@ -224,8 +249,7 @@ function buildUnlimitedConfirmMessage(targetUser, reseller, days, isExtension) {
 [🙎‍♂️] <b>Usuario:</b> ${userDisplay}
 [📅] <b>Días a agregar:</b> ${isInfinite ? '∞ Infinito' : days}
 [📆] <b>Nueva fecha vencimiento:</b> ${vencimientoLine}
-[🏷] <b>Reseller:</b> ${reseller.username}
-[🆔] <b>Reseller ID:</b> <code>${reseller._id}</code>
+${supplierLine}[🏷] <b>Reseller:</b> ${escape(reseller.username)}
 •···························•····························•
 
 ¿Confirmas?
@@ -455,7 +479,7 @@ function registerCreditosCommand(bot) {
         return;
       }
 
-      // ── Seleccionó días → pide reseller ID via reply ──────
+      // ── Selección del período de ilimitado ──────
       if (action === 'unlimited_days') {
         const days = Number(extra);
 
@@ -493,7 +517,7 @@ function registerCreditosCommand(bot) {
 
           const sentMessage = await bot.sendMessage(
             chatId,
-            buildUnlimitedConfirmMessage(targetUser, reseller, days, true, supplierId),
+            buildUnlimitedConfirmMessage(targetUser, reseller, days, true),
             {
               parse_mode: 'HTML',
               reply_markup: buildUnlimitedConfirmKeyboard(targetId),
@@ -507,32 +531,97 @@ function registerCreditosCommand(bot) {
             isExtension: true,
             chatId,
             messageId: sentMessage.message_id,
-            resellerId: String(reseller._id),
-            supplierId,
+            reseller,
+            supplierId: String(supplierId),
           });
 
           creditosProcessingUsers.delete(senderId);
           return;
         }
 
-        // ── Si NO tiene ilimitado, pide reseller ID ───────────
-        await bot.answerCallbackQuery(query.id, { text: 'Ingresa el reseller ID' });
-        await safeDeleteMessage(bot, chatId, messageId);
+        if (!isOwner(senderId)) {
+          creditosProcessingUsers.delete(senderId);
+          await bot.answerCallbackQuery(query.id, { text: 'Solo el titular puede configurar una asignación nueva.' });
+          return;
+        }
 
-        const sentMessage = await bot.sendMessage(chatId, buildAwaitingResellerMessage(targetUser, days), {
-          parse_mode: 'HTML',
-          reply_markup: { force_reply: true, selective: true },
+        const suppliers = await getActivationSuppliers();
+        if (!Array.isArray(suppliers) || !suppliers.length) {
+          creditosProcessingUsers.delete(senderId);
+          await bot.answerCallbackQuery(query.id, { text: 'No hay proveedores disponibles.' });
+          return;
+        }
+
+        const flow = { step: 'awaiting_supplier', targetId, days, isExtension: false, chatId, messageId, suppliers, options: suppliers };
+        await bot.answerCallbackQuery(query.id);
+        await bot.editMessageText(buildUnlimitedSelectionMessage(targetUser, days, 'Selecciona el proveedor:'), {
+          chat_id: chatId, message_id: messageId, parse_mode: 'HTML', reply_markup: buildAssignmentKeyboard(flow),
         });
+        pendingUnlimitedFlow.set(senderId, flow);
+        creditosProcessingUsers.delete(senderId);
+        return;
+      }
 
-        pendingUnlimitedFlow.set(senderId, {
-          step: 'awaiting_reseller_id',
-          targetId,
-          days,
-          isExtension: false,
-          chatId,
-          messageId: sentMessage.message_id,
+      if (['unlimited_supplier', 'unlimited_admin', 'assignment_page', 'assignment_back'].includes(action)) {
+        const flow = pendingUnlimitedFlow.get(senderId);
+        const validStep = flow && ['awaiting_supplier', 'awaiting_admin'].includes(flow.step);
+        if (!isOwner(senderId) || !validStep || flow.targetId !== targetId || flow.chatId !== chatId || flow.messageId !== messageId) {
+          creditosProcessingUsers.delete(senderId);
+          await bot.answerCallbackQuery(query.id, { text: 'Selección no disponible.' });
+          return;
+        }
+
+        let next = flow;
+        let page = 0;
+        let reseller;
+        if (action === 'assignment_page') {
+          page = Number(extra);
+          if (!Number.isInteger(page) || page < 0 || page * ASSIGNMENT_PAGE_SIZE >= flow.options.length) {
+            creditosProcessingUsers.delete(senderId);
+            await bot.answerCallbackQuery(query.id, { text: 'Página inválida.' });
+            return;
+          }
+        } else if (action === 'assignment_back') {
+          next = { ...flow, step: 'awaiting_supplier', supplierId: null, options: flow.suppliers };
+        } else if (action === 'unlimited_supplier' && flow.step === 'awaiting_supplier') {
+          const supplier = flow.options.find(item => String(item._id) === extra);
+          if (supplier) {
+            const admins = await getActivationAdmins(extra);
+            if (!Array.isArray(admins) || !admins.length) {
+              creditosProcessingUsers.delete(senderId);
+              await bot.answerCallbackQuery(query.id, { text: 'Este proveedor no tiene administradores.' });
+              return;
+            }
+            next = { ...flow, step: 'awaiting_admin', supplierId: extra, supplierName: supplier.username, options: admins };
+          }
+        } else if (action === 'unlimited_admin' && flow.step === 'awaiting_admin') {
+          reseller = flow.options.find(item => String(item._id) === extra);
+          if (reseller) next = { ...flow, step: 'awaiting_confirm', reseller };
+        }
+
+        if (next === flow && action !== 'assignment_page') {
+          creditosProcessingUsers.delete(senderId);
+          await bot.answerCallbackQuery(query.id, { text: 'Selección inválida.' });
+          return;
+        }
+
+        const targetUser = await getUser(targetId);
+        if (!targetUser) {
+          creditosProcessingUsers.delete(senderId);
+          await bot.answerCallbackQuery(query.id, { text: 'Usuario no encontrado.' });
+          return;
+        }
+
+        const prompt = next.step === 'awaiting_supplier' ? 'Selecciona el proveedor:' : 'Selecciona el administrador:';
+        const message = reseller
+          ? buildUnlimitedConfirmMessage(targetUser, reseller, flow.days, false, flow.supplierName)
+          : buildUnlimitedSelectionMessage(targetUser, flow.days, prompt);
+        await bot.answerCallbackQuery(query.id);
+        await bot.editMessageText(message, {
+          chat_id: chatId, message_id: messageId, parse_mode: 'HTML',
+          reply_markup: reseller ? buildUnlimitedConfirmKeyboard(targetId) : buildAssignmentKeyboard(next, page),
         });
-
+        pendingUnlimitedFlow.set(senderId, next);
         creditosProcessingUsers.delete(senderId);
         return;
       }
@@ -612,14 +701,15 @@ function registerCreditosCommand(bot) {
       if (action === 'unlimited_confirm') {
         const flow = pendingUnlimitedFlow.get(senderId);
 
-        if (!flow || flow.step !== 'awaiting_confirm') {
+        if (!flow || flow.step !== 'awaiting_confirm' || flow.targetId !== targetId || flow.chatId !== chatId
+          || flow.messageId !== messageId || (!flow.isExtension && !isOwner(senderId))) {
           creditosProcessingUsers.delete(senderId);
           await bot.answerCallbackQuery(query.id, { text: 'Sesión expirada, vuelve a intentarlo' });
           return;
         }
 
         const targetUser = await getUser(flow.targetId);
-        const reseller = await searchReseller(flow.resellerId);
+        const { reseller, supplierId } = flow;
 
         if (!targetUser || !reseller) {
           creditosProcessingUsers.delete(senderId);
@@ -643,8 +733,6 @@ function registerCreditosCommand(bot) {
             expiresAt.setDate(expiresAt.getDate() + flow.days);
           }
         }
-
-        const supplierId = flow.supplierId || reseller.supplier || mySupplierId;
 
         await updateUser(flow.targetId, {
           unlimited: { active: true, expiresAt, resellerId: String(reseller._id), supplierId },
@@ -804,94 +892,6 @@ function registerCreditosCommand(bot) {
     const text = msg.text?.trim();
 
     if (!senderId || !chatId || !text || text.startsWith('/')) return;
-
-    // ── Flujo ilimitado: esperando reseller ID via reply ──
-    const flow = pendingUnlimitedFlow.get(senderId);
-
-    if (flow && flow.step === 'awaiting_reseller_id' && flow.chatId === chatId) {
-      if (creditosProcessingUsers.has(senderId)) return;
-
-      try {
-        const admin = await isAdmin(senderId);
-        if (!admin) {
-          pendingUnlimitedFlow.delete(senderId);
-          return bot.sendMessage(chatId, 'No autorizado');
-        }
-
-        await safeDeleteMessage(bot, chatId, flow.messageId);
-
-        const loadingMsg = await bot.sendMessage(chatId, '⏳ Validando reseller...', {
-          reply_to_message_id: msg.message_id,
-        });
-
-        let reseller;
-        try {
-          reseller = await searchReseller(text.trim());
-        } catch (e) {
-          reseller = null;
-        }
-
-        if (!reseller) {
-          await safeDeleteMessage(bot, chatId, loadingMsg.message_id);
-
-          const newPrompt = await bot.sendMessage(
-            chatId,
-            `❌ No se encontró ningún reseller con el ID <code>${text}</code>.\n\nEscribe el ID correcto:`,
-            {
-              parse_mode: 'HTML',
-              reply_markup: { force_reply: true, selective: true },
-            },
-          );
-
-          pendingUnlimitedFlow.set(senderId, {
-            ...flow,
-            messageId: loadingMsg.message_id,
-          });
-
-          return;
-        }
-
-        const targetUser = await getUser(flow.targetId);
-
-        if (!targetUser) {
-          pendingUnlimitedFlow.delete(senderId);
-          await bot.editMessageText('❌ Usuario no encontrado', {
-            chat_id: chatId,
-            message_id: loadingMsg.message_id,
-            parse_mode: 'HTML',
-          });
-          return;
-        }
-
-        const supplierId = reseller.supplier || mySupplierId;
-
-        pendingUnlimitedFlow.set(senderId, {
-          ...flow,
-          step: 'awaiting_confirm',
-          resellerId: String(reseller._id),
-          supplierId,
-          messageId: loadingMsg.message_id,
-        });
-
-        await bot.editMessageText(
-          buildUnlimitedConfirmMessage(targetUser, reseller, flow.days, flow.isExtension, supplierId),
-          {
-            chat_id: chatId,
-            message_id: loadingMsg.message_id,
-            parse_mode: 'HTML',
-            reply_markup: JSON.stringify(buildUnlimitedConfirmKeyboard(flow.targetId)),
-          },
-        );
-      } catch (error) {
-        console.log(error);
-
-        pendingUnlimitedFlow.delete(senderId);
-        console.error('Error validando reseller:', error.message);
-        await bot.sendMessage(chatId, 'Error al validar el reseller');
-      }
-
-      return;
-    }
 
     // ── Flujo normal: monto custom via reply ──────────────
     const pending = pendingCustomAmount.get(senderId);

@@ -1,15 +1,14 @@
 const { ExpiringMap } = require("../utils/expiring-map");
 const { CREDITS_PRODUCT } = require("../utils/products");
 const { buildButtonsCredits, APP_NAME, LOCAL, BASE_ACTIVATION_COST, EXTRA_BANK_COST } = require("../utils/constants");
-const { getUser, updateUser, getYapeClient, updateYapeClient, createActivacionLog } = require("../utils/api");
+const { getUser, updateUser, getYapeClient, updateYapeClient, createActivacionLog, activateWithCredits } = require("../utils/api");
 const { sendMessage } = require("../utils/sender");
 const { getFiles, saveFileTelegram } = require("../utils/files");
 const { getUnlimitedStatus } = require("../utils/unlimited");
-const { mySupplierId, PROVIDER_BY_TELEGRAM_ID } = require("../utils/data");
+const { mySupplierId } = require("../utils/data");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ACTIVATION_TTL_MS = 2 * 60 * 1000;
-const DEFAULT_RESELLER_ID = "698bcab283fedfc8230cbc65";
 
 const pendingActivations = new Map();
 const processingActivations = new Set();
@@ -70,13 +69,7 @@ function getUserDisplayName(user) {
   return user?.username ? `@${user.username}` : `ID ${user?.telegramId || ""}`.trim();
 }
 
-function resolveSupplierId(unlimitedStatus, telegramId) {
-  const specialConfig = PROVIDER_BY_TELEGRAM_ID[telegramId];
-
-  if (specialConfig?.supplierId) {
-    return specialConfig.supplierId;
-  }
-
+function resolveSupplierId(unlimitedStatus) {
   if (unlimitedStatus?.isUnlimited && unlimitedStatus.supplierId) {
     return unlimitedStatus.supplierId;
   }
@@ -123,7 +116,7 @@ function getActivationCost(licenses) {
   return cost;
 }
 
-function buildClientUpdateData(pendingLicenses, currentClient, resellerId, supplierId) {
+function buildLicenseUpdate(pendingLicenses) {
   const updateData = {};
 
   if (pendingLicenses.includes("YAPE")) {
@@ -141,16 +134,6 @@ function buildClientUpdateData(pendingLicenses, currentClient, resellerId, suppl
   if (pendingLicenses.includes("IBK")) {
     updateData.ibk = true;
   }
-
-  if (!currentClient?.reseller) {
-    updateData.reseller = resellerId ?? DEFAULT_RESELLER_ID;
-  }
-
-  if (!currentClient?.supplier) {
-    updateData.supplier = supplierId ?? mySupplierId;
-  }
-
-  updateData.currentToken = null;
 
   return updateData;
 }
@@ -532,7 +515,7 @@ async function openActivationConfirmation(bot, chatId, messageId, telegramId, cl
     return;
   }
 
-  const resolvedSupplierId = supplierId || resolveSupplierId(getUnlimitedStatus(user), telegramId);
+  const resolvedSupplierId = supplierId || resolveSupplierId(getUnlimitedStatus(user));
   const freshClient = await getYapeClient(client.email, resolvedSupplierId);
 
   if (!freshClient) {
@@ -772,10 +755,6 @@ function registerActivateCallback(bot) {
           return;
         }
 
-        const resellerId = PROVIDER_BY_TELEGRAM_ID[telegramId]?.resellerId ?? (unlimitedStatus.isUnlimited ? unlimitedStatus.resellerId : DEFAULT_RESELLER_ID);
-
-        const newCredits = unlimitedStatus.isUnlimited ? user.credits : user.credits - cost;
-
         await bot.answerCallbackQuery(query.id, { text: "Procesando activación..." });
 
         await safeEditCaption(bot, chatId, messageId, `<b>[#${APP_NAME}]</b> ➣ PROCESANDO ACTIVACIÓN`, {
@@ -784,34 +763,51 @@ function registerActivateCallback(bot) {
 
         await delay(2000);
 
-        const updateData = buildClientUpdateData(pendingLicenses, client, resellerId, supplierId);
-        const newActivationStats = updateUserActivationStats(user, pendingLicenses);
+        let activatedLicenses = pendingLicenses;
+        let chargedCredits = cost;
+        let newCredits = user.credits;
 
-        await updateUser(telegramId, {
-          credits: newCredits,
-          activationStats: newActivationStats,
-        });
+        if (unlimitedStatus.isUnlimited) {
+          const resellerId = !client.reseller ? unlimitedStatus.resellerId || undefined : undefined;
+          const licenseUpdate = buildLicenseUpdate(pendingLicenses);
+          const newActivationStats = updateUserActivationStats(user, pendingLicenses);
 
-        await updateYapeClient(client._id, updateData);
-        Object.assign(client, updateData);
-
-        try {
-          await createActivacionLog({
-            resellerTelegramId: user.telegramId,
-            clientId: client._id ? String(client._id) : null,
-            clientEmail: client.email,
-            activatedLicenses: pendingLicenses,
-            creditsCost: cost,
-            commandRaw: "/activate " + rawValue,
+          await updateUser(telegramId, {
+            credits: newCredits,
+            activationStats: newActivationStats,
           });
-        } catch (logError) {
-          console.error("Error guardando activation log:", logError.message);
+
+          const updatedClient = await updateYapeClient(client.email, supplierId, licenseUpdate, resellerId);
+          Object.assign(client, updatedClient);
+
+          try {
+            await createActivacionLog({
+              resellerTelegramId: user.telegramId,
+              clientId: client._id ? String(client._id) : null,
+              clientEmail: client.email,
+              activatedLicenses: pendingLicenses,
+              creditsCost: cost,
+              commandRaw: "/activate " + rawValue,
+            });
+          } catch (logError) {
+            console.error("Error guardando activation log:", logError.message);
+          }
+        } else {
+          const result = await activateWithCredits({
+            confirmationId: confirmId, telegramId, clientId: String(clientId),
+            email: clientEmail,
+            requestedLicenses: pendingLicenses.map((name) => ({ name, cost: getActivationCost([name]) })),
+          });
+          Object.assign(client, result.client);
+          newCredits = result.credits;
+          activatedLicenses = result.activatedLicenses;
+          chargedCredits = result.cost;
         }
 
         const updatedUser = { ...user, credits: newCredits };
         const resellerName = getUserDisplayName(updatedUser);
 
-        await safeEditCaption(bot, chatId, messageId, buildActivationSuccessMessage(client, updatedUser, pendingLicenses, cost, resellerName, unlimitedStatus), { inline_keyboard: [] });
+        await safeEditCaption(bot, chatId, messageId, buildActivationSuccessMessage(client, updatedUser, activatedLicenses, chargedCredits, resellerName, unlimitedStatus), { inline_keyboard: [] });
 
         clearActivationState(confirmId);
         return;
@@ -982,7 +978,7 @@ function registerActivateCommand(bot) {
       }
 
       const unlimitedStatus = getUnlimitedStatus(user);
-      const supplierId = resolveSupplierId(unlimitedStatus, telegramId);
+      const supplierId = resolveSupplierId(unlimitedStatus);
 
       const client = await getYapeClient(email, supplierId);
 

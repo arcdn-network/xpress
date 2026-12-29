@@ -267,7 +267,7 @@ function registerTokenCallback(bot) {
           await bot.answerCallbackQuery(query.id, { text: "Generando token..." });
 
           pendingTokens.delete(telegramId);
-          const resp = await createToken({ days: config.days, telegramId });
+          const resp = await createToken({ days: config.days });
 
           if (!resp.status) {
             return bot.sendMessage(chatId, resp.msg || "No se pudo generar el token");
@@ -367,7 +367,7 @@ function registerTokenCallback(bot) {
 
         clearConfirm(confirmId);
         pendingTokens.delete(telegramId);
-        const resp = await createToken({ days: payload.days, telegramId: payload.telegramId });
+        const resp = await createToken({ days: payload.days });
 
         if (!resp.status) {
           clearConfirm(confirmId);

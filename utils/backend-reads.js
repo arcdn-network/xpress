@@ -16,7 +16,7 @@ function unavailable(cause) {
 }
 
 // Only explicitly selected, read-only endpoints use this policy. Writes never retry.
-function createBackendReader(client, { now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), logger = console } = {}) {
+function createBackendReader(client, { now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), logger = console, attemptTimeout = 12000 } = {}) {
   let failures = 0;
   let openUntil = 0;
   let probing = false;
@@ -32,7 +32,7 @@ function createBackendReader(client, { now = Date.now, sleep = (ms) => new Promi
           if (remaining <= 0) throw unavailable();
           const response = await client.get(url, {
             ...config,
-            timeout: Math.min(12000, remaining),
+            timeout: Math.min(attemptTimeout, remaining),
             signal: AbortSignal.timeout(remaining),
           });
           if (!openUntil || probe) {
