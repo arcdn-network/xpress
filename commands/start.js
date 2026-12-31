@@ -2,7 +2,7 @@ const { sendMessage } = require("../utils/sender");
 const { formatDate, escapeHtml } = require("../utils/functions");
 const { APP_NAME, LOCAL, FREE_DAILY_LIMIT } = require("../utils/constants");
 const { getFiles, saveFileTelegram } = require("../utils/files");
-const { getUser, createUser, updateUser } = require("../utils/api");
+const { getUser, createUser, updateUser, redeemVoucherLink } = require("../utils/api");
 const { restantesGratis } = require("../vouchers/access/availability");
 
 function buildCatalogButton() {
@@ -60,11 +60,27 @@ async function sendWelcomeMessage(bot, chatId, text, replyMarkup) {
 
 function registerStartCommand(bot) {
   const pendingRegistrations = new Set();
-  bot.onText(/\/start/, async (msg) => {
+  bot.onText(/^\/start(?:@[\w]+)?(?:\s+(\S+))?\s*$/, async (msg, match) => {
     const chatId = msg.chat.id;
     const firstName = msg.from?.first_name || "usuario";
 
     try {
+      const payload = match[1];
+      const voucherLink = payload?.match(/^v_([A-Za-z0-9_-]{32})$/);
+      if (voucherLink) {
+        if (msg.chat.type !== "private" || !msg.from) return;
+        try {
+          const result = await redeemVoucherLink(voucherLink[1], msg.from.id, msg.from.username);
+          const text = result.unlimited
+            ? "ℹ️ Tu plan de vouchers ya está activo sin vencimiento."
+            : `✅ Se activaron ${result.days} días de vouchers. Vence el ${formatDate(result.expiresAt)}.`;
+          await bot.sendMessage(chatId, text);
+        } catch (error) {
+          const message = error.response?.data?.msg || "No se pudo activar el enlace. Inténtalo nuevamente.";
+          await bot.sendMessage(chatId, "❌ " + message);
+        }
+        return;
+      }
       const response = buildStartMessage(firstName);
       await sendWelcomeMessage(bot, chatId, response, buildCatalogButton());
     } catch (error) {

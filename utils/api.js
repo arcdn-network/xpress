@@ -85,7 +85,14 @@ const getActivationAdmins = (supplier) => readAPI(`/activation-suppliers/${encod
 const createCreditLog = (body) => API.post(`/create_credit_logs`, body).then((r) => r.data);
 const createActivacionLog = (body) => API.post(`/create_activacion_logs`, body).then((r) => r.data);
 
+async function redeemVoucherLink(code, telegramId, username) {
+  const headers = { "x-api-key": API.defaults.headers["x-api-key"] };
+  const { data } = await integrationRequest("POST", "xpress/voucher-links/redeem", undefined, { code, telegramId, username }, headers);
+  return data;
+}
+
 module.exports = {
+  redeemVoucherLink,
   getUser,
   getHistory,
   createUser,
