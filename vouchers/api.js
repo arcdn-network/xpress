@@ -7,6 +7,7 @@ const { VOUCHER_KEYS } = require("./catalog");
 const { hourLimiter, dayLimiter } = require("../middleware/rateLimit");
 const { validateToken } = require("../middleware/validateToken");
 const { createVoucherRoute } = require("./access/http/routes");
+const { record, startUsageAudit } = require("../utils/usage-audit");
 
 function startApi() {
   const app = express();
@@ -29,13 +30,17 @@ function startApi() {
   app.use(validateToken);
 
   VOUCHER_KEYS.forEach((comando) => {
-    app.post(`/api/${comando}`, createVoucherRoute(comando));
+    app.post(`/api/${comando}`, (req, res, next) => {
+      res.once("finish", () => record(req.client, req.ip));
+      next();
+    }, createVoucherRoute(comando));
   });
 
   app.use("/", docsRoutes);
   const PORT = process.env.PORT || 4000;
 
   app.listen(PORT, () => {
+    startUsageAudit();
     console.log(`API iniciada en http://localhost:${PORT}`);
   });
 }

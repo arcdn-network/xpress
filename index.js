@@ -79,9 +79,12 @@ async function startBot() {
 }
 
 const { startApi } = require("./vouchers/api");
+const { registerUsageAuditShutdown } = require("./utils/usage-audit");
+const isShuttingDown = registerUsageAuditShutdown();
+
 async function startApp() {
   await startBot();
-  startApi();
+  if (!isShuttingDown()) startApi();
 }
 
 startApp().catch((error) => {
