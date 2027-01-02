@@ -31,7 +31,7 @@ function startApi() {
 
   VOUCHER_KEYS.forEach((comando) => {
     app.post(`/api/${comando}`, (req, res, next) => {
-      res.once("finish", () => record(req.client, req.ip));
+      res.once("finish", () => record(req.client, req.ip, comando));
       next();
     }, createVoucherRoute(comando));
   });

@@ -39,7 +39,7 @@ function request(method, path, data) {
     .then((response) => response.data);
 }
 
-function record(client, ip) {
+function record(client, ip, service) {
   if (!process.env.API_URL || typeof client?.token !== "string") return;
   const token = identity(client);
   const now = new Date();
@@ -48,7 +48,7 @@ function record(client, ip) {
   const bucket = token.tokenId + ":" + period;
   if (!pending.has(bucket)) {
     if (pending.size >= 1000) return;
-    pending.set(bucket, { ...token, month: period, startedAt: now.getTime(), days: {}, origins: {} });
+    pending.set(bucket, { ...token, month: period, startedAt: now.getTime(), days: {}, origins: {}, services: {} });
   }
   const batch = pending.get(bucket);
   const source = String(ip || "").replace(/^::ffff:(?=\d)/i, "");
@@ -56,6 +56,7 @@ function record(client, ip) {
   const origin = batch.origins[key] !== undefined || Object.keys(batch.origins).length < 500 ? key : "unknown";
   batch.days[day] = (batch.days[day] || 0) + 1;
   batch.origins[origin] = (batch.origins[origin] || 0) + 1;
+  batch.services[service] = (batch.services[service] || 0) + 1;
 }
 
 async function sendBatch() {
